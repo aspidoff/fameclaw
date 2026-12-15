@@ -233,6 +233,9 @@ echo "[3/3] Finding emails..."
 IMG_JUNK='\.png\|\.jpe\?g\|\.webp\|\.gif\|\.svg\|@2x\|@3x'
 # Emails in the channel's own description (YouTube's About "business email" button is behind a captcha and is not reachable by curl)
 YT_EMAILS=$(printf '%s\n' "$DESC_FULL" | grep -oiE "$EMAIL_RE" | sort -fu | grep -vi "$JUNK_EMAILS" | grep -vi "$IMG_JUNK" || true)
+EMAIL_SOURCE=""
+EMAIL_STATUS="none"
+SITE_BLOCKED=0
 
 # Candidate websites: domains the channel itself links to (header links / sameAs / description), then handle-based guesses as a fallback
 SKIP_DOMAINS='skool\.com\|linktr\.ee\|gumroad\.com\|selar\.com\|geni\.us\|netlify\.app\|notion\.site\|beacons\.ai\|stan\.store\|bio\.link\|tinyurl\.com\|ow\.ly\|youtube\.com\|youtu\.be\|instagram\.com\|tiktok\.com\|twitter\.com\|^x\.com\|facebook\.com\|discord\.\|t\.me\|bit\.ly\|amzn\.\|amazon\.\|patreon\.com\|spotify\.com\|apple\.com\|google\.com\|twitch\.tv\|linkedin\.com\|reddit\.com\|whatsapp\.\|wa\.me\|snapchat\.com'
@@ -241,9 +244,19 @@ HANDLE_CLEAN=$(echo "$HANDLE_VAL" | sed 's/@//')
 BASE_HANDLE=$(echo "$HANDLE_CLEAN" | sed -E 's/(live|official|hq|tv|channel|yt|tube)$//i' | tr '[:upper:]' '[:lower:]')
 GUESS_DOMAINS=""
 if [ -z "$LINK_DOMAINS" ]; then GUESS_DOMAINS=$(printf '%s\n%s\n' "${BASE_HANDLE}.com" "${HANDLE_CLEAN}.com" | sort -u); fi
-VANITY_EMAILS=""
+OWN_SITE_EMAILS=""
 for d in $LINK_DOMAINS $GUESS_DOMAINS; do
-  CODE=$(curl -sL -o /dev/null -w "%{http_code}" "https://$d" --max-time 5 -H "User-Agent: $UA" 2>/dev/null || echo "000")
+  TMP_BODY=$(mktemp)
+  CODE=$(curl -sL -o "$TMP_BODY" -w "%{http_code}" "https://$d" --max-time 5 -H "User-Agent: $UA" 2>/dev/null || echo "000")
+  BODY_SIZE=$(wc -c < "$TMP_BODY" 2>/dev/null | tr -d ' ' || echo 0)
+  BODY_HINT=$(head -c 400 "$TMP_BODY" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+  rm -f "$TMP_BODY"
+  # Treat 202 / tiny bodies / challenge markers as bot-blocked (not a usable site scan)
+  if [ "$CODE" = "202" ] || { [ "$BODY_SIZE" -lt 1024 ] 2>/dev/null && echo "$BODY_HINT" | grep -qE 'challenge|just a moment|cf-browser|captcha|enable javascript'; }; then
+    SITE_BLOCKED=1
+    echo "  ⚠ $d unreadable (HTTP $CODE, ${BODY_SIZE}B) — site_blocked"
+    continue
+  fi
   if [ "$CODE" -ge 200 ] 2>/dev/null && [ "$CODE" -lt 400 ] 2>/dev/null; then
     FOUND=""
     for path in "/" "/contact" "/about" "/contact-us" "/business" "/partnerships" "/sponsor"; do
@@ -254,7 +267,7 @@ for d in $LINK_DOMAINS $GUESS_DOMAINS; do
     if [ -n "$FOUND" ]; then
       echo "  From $d:"
       echo "$FOUND" | while read -r e; do echo "    ✅ $e"; done
-      VANITY_EMAILS=$(printf "%s\n%s" "$VANITY_EMAILS" "$FOUND")
+      OWN_SITE_EMAILS=$(printf "%s\n%s" "$OWN_SITE_EMAILS" "$FOUND")
     fi
   fi
 done
@@ -262,10 +275,50 @@ done
 # Drop role/platform/placeholder local-parts (help@, support@, press@, etc.)
 ROLE_LOCAL='^(help|support|press|legal|noreply|no-reply|privacy|abuse|billing|admin|webmaster|care|service|customerservice)@'
 PLACEHOLDER_EMAIL='@(x|yourcompany|yourbusiness|yourdomain|domain|email|mysite|company)\.|info@your|\.png$|\.jpe?g$|\.svg$'
-ALL_EMAILS=$(printf "%s\n%s\n" "$YT_EMAILS" "$VANITY_EMAILS" | tr 'A-Z' 'a-z' | grep -v '^$' | grep -Ev "$ROLE_LOCAL" | grep -Evi "$PLACEHOLDER_EMAIL" | sort -u || true)
+filter_emails() { printf '%s\n' "$1" | tr 'A-Z' 'a-z' | grep -v '^$' | grep -Ev "$ROLE_LOCAL" | grep -Evi "$PLACEHOLDER_EMAIL" | sort -u || true; }
+YT_CLEAN=$(filter_emails "$YT_EMAILS")
+SITE_CLEAN=$(filter_emails "$OWN_SITE_EMAILS")
+ALL_EMAILS=$(printf "%s\n%s\n" "$YT_CLEAN" "$SITE_CLEAN" | grep -v '^$' | sort -u || true)
 EMAIL_STR=$(printf '%s\n' "$ALL_EMAILS" | grep -v '^$' | paste -sd';' - | sed 's/;/; /g' || true)
-# Empty input to paste can leave a blank; never emit a bare ";"
 [ -z "$ALL_EMAILS" ] && EMAIL_STR=""
+
+# email_source / email_type / email_status metadata
+if [ -n "$YT_CLEAN" ] && [ -n "$SITE_CLEAN" ]; then EMAIL_SOURCE="description+own-site"
+elif [ -n "$YT_CLEAN" ]; then EMAIL_SOURCE="description"
+elif [ -n "$SITE_CLEAN" ]; then EMAIL_SOURCE="own-site"
+else EMAIL_SOURCE=""
+fi
+EMAIL_TYPE=$(python3 -c "
+import re, sys
+emails = [e for e in sys.argv[1].split(';') if e.strip()]
+role = re.compile(r'^(help|support|press|legal|noreply|no-reply|privacy|abuse|billing|admin|webmaster|care|service|customerservice)@', re.I)
+biz = re.compile(r'^(hello|hi|contact|collab|partnerships?|business|booking|info|team|work)@', re.I)
+if not emails:
+    print('')
+elif all(role.search(e.strip()) for e in emails):
+    print('role')
+elif any(biz.search(e.strip()) for e in emails):
+    print('business')
+else:
+    print('personal')
+" "${EMAIL_STR}" 2>/dev/null || true)
+if [ -n "$EMAIL_STR" ]; then EMAIL_STATUS="found"
+elif [ "$SITE_BLOCKED" = "1" ]; then EMAIL_STATUS="site_blocked"
+else EMAIL_STATUS="none"
+fi
+
+# Brand / company channel heuristic (official product channels, pricing language, press@)
+BRAND_CHANNEL=$(python3 -c "
+import re, sys
+name, desc, email = sys.argv[1:4]
+text = (name + ' ' + desc).lower()
+signals = 0
+if re.search(r'\\b(official|inc\\.?|llc|ltd|corp|company|platform|marketplace)\\b', text): signals += 1
+if re.search(r'\\b(pricing|enterprise|sign up|get started|our product|our platform|customers? love)\\b', text): signals += 1
+if re.search(r'\\bpress@', email, re.I) or re.search(r'\\b(press|media)@', email, re.I): signals += 1
+if re.search(r'\\bofficial\\b', name, re.I): signals += 1
+print('yes' if signals >= 2 else '')
+" "$NAME" "$DESC_FULL" "$EMAIL_STR" 2>/dev/null || true)
 
 # --- Sponsor / affiliate / competitor signals ---
 # Scans the channel description and (when FAMECLAW_DEEP=1) the descriptions of the top-3 + 2 latest videos.
@@ -299,12 +352,12 @@ COMPETITORS=$(sig competitors); AFF_SIG=$(sig affiliate_signals); AFF_HOSTS=$(si
 # --- Write CSV ---
 echo ""
 if [ ! -s "$OUTPUT" ]; then
-  echo "channel_name,handle,subscribers,total_videos,avg_views,median_views,min_views,max_views,videos_sampled,email,description,external_links,x_handle,tiktok_handle,instagram_handle,channel_url,subs_num,top_video_title,top_video_url,top_video_views,videos_ge_5k,uploads_last_90d,last_upload_age,competitors_mentioned,affiliate_signals,affiliate_hosts,business_contact_hint,description_full" > "$OUTPUT"
+  echo "channel_name,handle,subscribers,total_videos,avg_views,median_views,min_views,max_views,videos_sampled,email,description,external_links,x_handle,tiktok_handle,instagram_handle,channel_url,subs_num,top_video_title,top_video_url,top_video_views,videos_ge_5k,uploads_last_90d,last_upload_age,competitors_mentioned,affiliate_signals,affiliate_hosts,business_contact_hint,description_full,email_source,email_type,email_status,brand_channel" > "$OUTPUT"
 fi
 
 csv_escape() { printf '"%s"' "$(printf '%s' "$1" | tr '\r\n' '  ' | sed 's/"/""/g')"; }
 
-ROW="$(csv_escape "$NAME"),$(csv_escape "$HANDLE_VAL"),$(csv_escape "$SUBS"),$(csv_escape "$TOTAL_VIDS"),$(csv_escape "$AVG_VIEWS"),$(csv_escape "$MEDIAN_VIEWS"),$(csv_escape "$MIN_VIEWS"),$(csv_escape "$MAX_VIEWS"),$(csv_escape "$SAMPLED"),$(csv_escape "$EMAIL_STR"),$(csv_escape "$DESC"),$(csv_escape "$EXT_LINKS"),$(csv_escape "$X_HANDLE"),$(csv_escape "$TIKTOK_HANDLE"),$(csv_escape "$IG_HANDLE"),$(csv_escape "$CHANNEL_URL"),$(csv_escape "$SUBS_NUM"),$(csv_escape "$TOP_TITLE"),$(csv_escape "$TOP_URL"),$(csv_escape "$TOP_VIEWS"),$(csv_escape "$GE5K"),$(csv_escape "$UP90"),$(csv_escape "$LAST_AGE"),$(csv_escape "$COMPETITORS"),$(csv_escape "$AFF_SIG"),$(csv_escape "$AFF_HOSTS"),$(csv_escape "$BIZ_HINT"),$(csv_escape "$DESC_FULL")"
+ROW="$(csv_escape "$NAME"),$(csv_escape "$HANDLE_VAL"),$(csv_escape "$SUBS"),$(csv_escape "$TOTAL_VIDS"),$(csv_escape "$AVG_VIEWS"),$(csv_escape "$MEDIAN_VIEWS"),$(csv_escape "$MIN_VIEWS"),$(csv_escape "$MAX_VIEWS"),$(csv_escape "$SAMPLED"),$(csv_escape "$EMAIL_STR"),$(csv_escape "$DESC"),$(csv_escape "$EXT_LINKS"),$(csv_escape "$X_HANDLE"),$(csv_escape "$TIKTOK_HANDLE"),$(csv_escape "$IG_HANDLE"),$(csv_escape "$CHANNEL_URL"),$(csv_escape "$SUBS_NUM"),$(csv_escape "$TOP_TITLE"),$(csv_escape "$TOP_URL"),$(csv_escape "$TOP_VIEWS"),$(csv_escape "$GE5K"),$(csv_escape "$UP90"),$(csv_escape "$LAST_AGE"),$(csv_escape "$COMPETITORS"),$(csv_escape "$AFF_SIG"),$(csv_escape "$AFF_HOSTS"),$(csv_escape "$BIZ_HINT"),$(csv_escape "$DESC_FULL"),$(csv_escape "$EMAIL_SOURCE"),$(csv_escape "$EMAIL_TYPE"),$(csv_escape "$EMAIL_STATUS"),$(csv_escape "$BRAND_CHANNEL")"
 echo "$ROW" >> "$OUTPUT"
 
 echo "✅ Saved to $OUTPUT"
