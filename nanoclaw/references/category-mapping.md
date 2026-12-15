@@ -9,8 +9,10 @@
 | Physical products (fitness) | Fitness vloggers, supplement reviewers, workout routine channels |
 | SaaS / App | Tutorial creators, productivity YouTubers, tech tool reviewers |
 | Digital products (courses) | Side hustle channels, "make money online" creators, niche educators |
-| Marketplace | Reseller/flipper channels, ecommerce tutorial creators |
-| Creator tools | Creator economy channels, YouTube growth tips, content strategy |
+| Marketplace | Digital Assets & Account Marketplaces creators, reseller/flipper channels, ecommerce tutorial creators (prefer 10K–150K) |
+| Creator tools | Creator Economy & Creator Business, AI Tools for Creators, YouTube growth tips, content strategy |
+| Faceless / automation | Faceless / YouTube Automation, Side Hustles / Make Money Online |
+| TikTok Shop | TikTok Shop Affiliate, TikTok & Social Media |
 | Services (agency) | Business/entrepreneur channels, industry-specific educators |
 
 ## Follower Tiers
@@ -24,7 +26,7 @@
 
 ## Available Target Categories
 
-Beauty & Skincare, Fitness & Health, Tech & Gadgets, Fashion & Lifestyle, Food & Cooking, E-commerce & Business, TikTok & Social Media, Finance & Investing, Gaming, Education & Tutorial, Home & DIY, Parenting & Family, Pets & Animals, Travel & Outdoor
+Beauty & Skincare, Fitness & Health, Tech & Gadgets, Fashion & Lifestyle, Food & Cooking, E-commerce & Business, TikTok & Social Media, Finance & Investing, Gaming, Education & Tutorial, Home & DIY, Parenting & Family, Pets & Animals, Travel & Outdoor, Digital Assets & Account Marketplaces, Faceless / YouTube Automation, TikTok Shop Affiliate, Creator Economy & Creator Business, AI Tools for Creators, Side Hustles / Make Money Online
 
 ## Query Design Tips
 
