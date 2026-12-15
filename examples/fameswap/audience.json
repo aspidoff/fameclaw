@@ -1,0 +1,64 @@
+{
+  "brand": "Fameswap",
+  "url": "https://fameswap.com",
+  "target_categories": [
+    "Digital Assets & Account Marketplaces",
+    "Faceless / YouTube Automation",
+    "TikTok Shop Affiliate",
+    "Creator Economy & Creator Business",
+    "AI Tools for Creators",
+    "Side Hustles / Make Money Online",
+    "E-commerce & Business",
+    "TikTok & Social Media",
+    "Education & Tutorial"
+  ],
+  "target_demographics": {
+    "age_range": "18-35",
+    "gender": "all",
+    "interests": [
+      "buy and sell youtube channels",
+      "buy tiktok accounts",
+      "instagram theme pages",
+      "x accounts",
+      "tiktok shop affiliate",
+      "faceless youtube",
+      "side hustles",
+      "creator business",
+      "ai tools for creators"
+    ],
+    "location": "Global (US/UK/EU/IN/NG/PH side-hustle audiences)"
+  },
+  "authority_preferred": false,
+  "notes": "Buyers/sellers of YouTube/TikTok/IG/X accounts. Prefer tutorial creators with side-hustle, TikTok Shop affiliate, faceless-YouTube, creator-business audiences. Partner checklist is applied by checklist_score.py after score_channels.py.",
+  "checklist": {
+    "brand_mention_key": "fameswap",
+    "competitors": [
+      "flippa",
+      "accs-market",
+      "swapd",
+      "empire flippers",
+      "toofame",
+      "z2u",
+      "social tradia",
+      "epicnpc"
+    ],
+    "weights": {
+      "buy_sell_intent": 25,
+      "adjacent_niche": 10,
+      "tutorial_style": 10,
+      "affiliate_friendly": 15,
+      "size_fit": 15,
+      "public_email": 10,
+      "niche_video_5k": 10,
+      "cadence": 5,
+      "competitor_penalty": -20,
+      "brand_mention_bonus": 5
+    },
+    "size_fit": {
+      "full_min": 10000,
+      "full_max": 150000,
+      "ok_max": 300000,
+      "micro_min": 5000
+    }
+  }
+}

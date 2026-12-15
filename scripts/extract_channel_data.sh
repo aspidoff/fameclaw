@@ -145,8 +145,12 @@ if videos:
     r['last_upload_age'] = videos[0]['age']
     r['top_video_ids'] = ','.join(v['id'] for v in sorted(videos, key=lambda v: -v['views'])[:3] if v['id'])
     r['latest_video_ids'] = ','.join(v['id'] for v in videos[:2] if v['id'])
+    # Per-video evidence for scoring (same request — no extra fetches)
+    titled = [v for v in videos if v.get('title')]
+    r['recent_titles'] = ' || '.join(v['title'] for v in titled)
+    r['recent_title_views'] = ' || '.join(f"{v['views']}\t{v['title']}" for v in titled)
 else:
-    for k in ['avg_views','median_views','min_views','max_views','top_video_title','top_video_url','top_video_views','videos_ge_5k','uploads_last_90d','last_upload_age','top_video_ids','latest_video_ids']:
+    for k in ['avg_views','median_views','min_views','max_views','top_video_title','top_video_url','top_video_views','videos_ge_5k','uploads_last_90d','last_upload_age','top_video_ids','latest_video_ids','recent_titles','recent_title_views']:
         r[k] = ''
     r['videos_sampled'] = '0'
 
@@ -218,6 +222,8 @@ LAST_AGE=$(get_stat last_upload_age)
 DESC_FULL=$(get_stat description_full)
 TOP_IDS=$(get_stat top_video_ids)
 LATEST_IDS=$(get_stat latest_video_ids)
+RECENT_TITLES=$(get_stat recent_titles)
+RECENT_TITLE_VIEWS=$(get_stat recent_title_views)
 
 echo "  Name:        $NAME"
 echo "  Handle:      $HANDLE_VAL"
@@ -352,12 +358,12 @@ COMPETITORS=$(sig competitors); AFF_SIG=$(sig affiliate_signals); AFF_HOSTS=$(si
 # --- Write CSV ---
 echo ""
 if [ ! -s "$OUTPUT" ]; then
-  echo "channel_name,handle,subscribers,total_videos,avg_views,median_views,min_views,max_views,videos_sampled,email,description,external_links,x_handle,tiktok_handle,instagram_handle,channel_url,subs_num,top_video_title,top_video_url,top_video_views,videos_ge_5k,uploads_last_90d,last_upload_age,competitors_mentioned,affiliate_signals,affiliate_hosts,business_contact_hint,description_full,email_source,email_type,email_status,brand_channel" > "$OUTPUT"
+  echo "channel_name,handle,subscribers,total_videos,avg_views,median_views,min_views,max_views,videos_sampled,email,description,external_links,x_handle,tiktok_handle,instagram_handle,channel_url,subs_num,top_video_title,top_video_url,top_video_views,videos_ge_5k,uploads_last_90d,last_upload_age,competitors_mentioned,affiliate_signals,affiliate_hosts,business_contact_hint,description_full,email_source,email_type,email_status,brand_channel,recent_titles,recent_title_views" > "$OUTPUT"
 fi
 
 csv_escape() { printf '"%s"' "$(printf '%s' "$1" | tr '\r\n' '  ' | sed 's/"/""/g')"; }
 
-ROW="$(csv_escape "$NAME"),$(csv_escape "$HANDLE_VAL"),$(csv_escape "$SUBS"),$(csv_escape "$TOTAL_VIDS"),$(csv_escape "$AVG_VIEWS"),$(csv_escape "$MEDIAN_VIEWS"),$(csv_escape "$MIN_VIEWS"),$(csv_escape "$MAX_VIEWS"),$(csv_escape "$SAMPLED"),$(csv_escape "$EMAIL_STR"),$(csv_escape "$DESC"),$(csv_escape "$EXT_LINKS"),$(csv_escape "$X_HANDLE"),$(csv_escape "$TIKTOK_HANDLE"),$(csv_escape "$IG_HANDLE"),$(csv_escape "$CHANNEL_URL"),$(csv_escape "$SUBS_NUM"),$(csv_escape "$TOP_TITLE"),$(csv_escape "$TOP_URL"),$(csv_escape "$TOP_VIEWS"),$(csv_escape "$GE5K"),$(csv_escape "$UP90"),$(csv_escape "$LAST_AGE"),$(csv_escape "$COMPETITORS"),$(csv_escape "$AFF_SIG"),$(csv_escape "$AFF_HOSTS"),$(csv_escape "$BIZ_HINT"),$(csv_escape "$DESC_FULL"),$(csv_escape "$EMAIL_SOURCE"),$(csv_escape "$EMAIL_TYPE"),$(csv_escape "$EMAIL_STATUS"),$(csv_escape "$BRAND_CHANNEL")"
+ROW="$(csv_escape "$NAME"),$(csv_escape "$HANDLE_VAL"),$(csv_escape "$SUBS"),$(csv_escape "$TOTAL_VIDS"),$(csv_escape "$AVG_VIEWS"),$(csv_escape "$MEDIAN_VIEWS"),$(csv_escape "$MIN_VIEWS"),$(csv_escape "$MAX_VIEWS"),$(csv_escape "$SAMPLED"),$(csv_escape "$EMAIL_STR"),$(csv_escape "$DESC"),$(csv_escape "$EXT_LINKS"),$(csv_escape "$X_HANDLE"),$(csv_escape "$TIKTOK_HANDLE"),$(csv_escape "$IG_HANDLE"),$(csv_escape "$CHANNEL_URL"),$(csv_escape "$SUBS_NUM"),$(csv_escape "$TOP_TITLE"),$(csv_escape "$TOP_URL"),$(csv_escape "$TOP_VIEWS"),$(csv_escape "$GE5K"),$(csv_escape "$UP90"),$(csv_escape "$LAST_AGE"),$(csv_escape "$COMPETITORS"),$(csv_escape "$AFF_SIG"),$(csv_escape "$AFF_HOSTS"),$(csv_escape "$BIZ_HINT"),$(csv_escape "$DESC_FULL"),$(csv_escape "$EMAIL_SOURCE"),$(csv_escape "$EMAIL_TYPE"),$(csv_escape "$EMAIL_STATUS"),$(csv_escape "$BRAND_CHANNEL"),$(csv_escape "$RECENT_TITLES"),$(csv_escape "$RECENT_TITLE_VIEWS")"
 echo "$ROW" >> "$OUTPUT"
 
 echo "✅ Saved to $OUTPUT"

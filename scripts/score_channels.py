@@ -18,7 +18,7 @@ import re
 import sys
 from collections import Counter
 
-# Content category keywords — used to tag channels
+# Content category keywords — used to tag channels (word-boundary matched)
 CATEGORY_KEYWORDS = {
     "Beauty & Skincare": [
         "beauty", "skincare", "makeup", "cosmetic", "skin care", "anti-aging",
@@ -31,8 +31,8 @@ CATEGORY_KEYWORDS = {
         "crossfit", "running", "bodybuilding", "diet", "meal prep",
     ],
     "Tech & Gadgets": [
-        "tech", "gadget", "smartphone", "laptop", "review", "unboxing",
-        "software", "app", "coding", "programming", "ai", "robot",
+        "tech", "gadget", "smartphone", "laptop", "unboxing",
+        "software", "coding", "programming", "robot",
         "computer", "iphone", "android", "camera", "gear",
     ],
     "Fashion & Lifestyle": [
@@ -56,12 +56,12 @@ CATEGORY_KEYWORDS = {
         "monetization", "creator fund", "brand deal", "ugc",
     ],
     "Finance & Investing": [
-        "finance", "investing", "stock", "crypto", "money", "budget",
+        "finance", "investing", "stock", "crypto", "budget",
         "savings", "real estate", "trading", "wealth", "financial",
         "retirement", "credit", "debt", "tax",
     ],
     "Gaming": [
-        "gaming", "gamer", "gameplay", "playthrough", "stream", "twitch",
+        "gaming", "gamer", "gameplay", "playthrough", "twitch",
         "esports", "console", "pc gaming", "minecraft", "fortnite",
         "call of duty", "nintendo", "xbox", "playstation",
     ],
@@ -71,8 +71,8 @@ CATEGORY_KEYWORDS = {
         "study", "school", "university",
     ],
     "Home & DIY": [
-        "home", "diy", "decor", "interior", "renovation", "garden",
-        "organization", "cleaning", "furniture", "apartment", "house",
+        "diy", "decor", "interior", "renovation", "garden",
+        "organization", "cleaning", "furniture", "apartment",
         "craft", "handmade", "woodworking",
     ],
     "Parenting & Family": [
@@ -80,18 +80,46 @@ CATEGORY_KEYWORDS = {
         "pregnancy", "motherhood", "fatherhood", "children", "newborn",
     ],
     "Pets & Animals": [
-        "pet", "dog", "cat", "puppy", "kitten", "animal", "vet",
-        "pet care", "grooming", "training", "rescue",
+        "pet", "dog", "cat", "puppy", "kitten", "animal", "veterinarian",
+        "pet care", "grooming", "rescue",
     ],
     "Travel & Outdoor": [
         "travel", "adventure", "outdoor", "camping", "hiking", "explore",
         "vacation", "destination", "backpacking", "road trip", "van life",
     ],
+    # New niches (Fameswap / creator-economy run, Dec 2026)
+    "Digital Assets & Account Marketplaces": [
+        "buy account", "sell account", "buy channel", "sell channel",
+        "channel for sale", "theme page", "account marketplace", "escrow",
+        "flip account", "aged account", "social media account", "fameswap",
+        "flippa", "accs market", "empire flippers",
+    ],
+    "Faceless / YouTube Automation": [
+        "faceless", "youtube automation", "cash cow", "faceless youtube",
+        "automation channel", "ai youtube", "compiled content",
+    ],
+    "TikTok Shop Affiliate": [
+        "tiktok shop", "tiktok affiliate", "tiktok shop affiliate",
+        "shop affiliate", "tiktok commission", "sample request",
+    ],
+    "Creator Economy & Creator Business": [
+        "creator economy", "creator business", "creator fund", "brand deal",
+        "sponsorship", "media kit", "rate card", "creator tools",
+        "content business", "audience building",
+    ],
+    "AI Tools for Creators": [
+        "ai tools", "ai for creators", "chatgpt", "midjourney",
+        "ai editing", "ai thumbnail", "ai script", "generative ai",
+    ],
+    "Side Hustles / Make Money Online": [
+        "side hustle", "make money online", "passive income", "mmo",
+        "online income", "digital product", "print on demand",
+    ],
 }
 
-# Authority signal keywords
+# Authority signal keywords (word-boundary matched; avoid short substrings like "md"/"he")
 AUTHORITY_SIGNALS = [
-    "doctor", "dr.", "md", "phd", "certified", "licensed", "registered",
+    "doctor", "dr.", "phd", "certified", "licensed", "registered",
     "professional", "expert", "specialist", "coach", "trainer", "therapist",
     "nutritionist", "dietitian", "pharmacist", "nurse", "engineer",
     "consultant", "advisor", "founder", "ceo", "years of experience",
@@ -113,17 +141,26 @@ GENDER_PATTERNS = [
 ]
 
 
-def categorize_channel(name, handle, description, channel_url=""):
-    """Tag a channel with content categories based on name + description."""
-    text = f"{name} {handle} {description}".lower()
+def _kw_hit(kw, text):
+    """Word-boundary keyword match (multi-word phrases allowed)."""
+    parts = [re.escape(p) for p in kw.lower().split()]
+    if not parts:
+        return False
+    if len(parts) == 1:
+        return bool(re.search(r"\b" + parts[0] + r"\b", text))
+    return bool(re.search(r"\b" + r"\s+".join(parts) + r"\b", text))
+
+
+def categorize_channel(name, handle, description, titles=""):
+    """Tag a channel with content categories based on name + description + titles."""
+    text = f"{name} {handle} {description} {titles}".lower()
     scores = {}
 
     for category, keywords in CATEGORY_KEYWORDS.items():
-        hits = sum(1 for kw in keywords if kw in text)
+        hits = sum(1 for kw in keywords if _kw_hit(kw, text))
         if hits >= 2:
             scores[category] = hits
 
-    # Sort by hit count, return top 3
     sorted_cats = sorted(scores.items(), key=lambda x: -x[1])
     return [cat for cat, _ in sorted_cats[:3]]
 
@@ -131,7 +168,7 @@ def categorize_channel(name, handle, description, channel_url=""):
 def detect_authority(name, description):
     """Check for authority signals in channel info."""
     text = f"{name} {description}".lower()
-    found = [sig for sig in AUTHORITY_SIGNALS if sig in text]
+    found = [sig for sig in AUTHORITY_SIGNALS if _kw_hit(sig, text)]
     return found
 
 
@@ -153,31 +190,42 @@ def detect_demographics(name, description):
     return demos
 
 
+def _num(x):
+    try:
+        return int(float(str(x).replace(",", "").strip() or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def compute_match_score(channel_categories, channel_authority, channel_demos,
-                        target_categories, target_demographics, target_authority_preferred):
+                        target_categories, target_demographics, target_authority_preferred,
+                        row=None):
     """
     Score 0-100 how well a channel matches the audience profile.
 
-    Scoring:
-    - Category overlap: 0-50 points
-    - Demographic match: 0-30 points
-    - Authority signals: 0-20 points
+    Base scoring:
+    - Category overlap: 0-40 points
+    - Demographic match: 0-20 points
+    - Authority signals: 0-15 points (skipped when authority_preferred is false)
+    Enrichment from extractor columns (when present):
+    - Size fit / views / email / cadence / affiliate / competitor: up to ~25 pts
     """
     score = 0
     match_type = "none"
     reasons = []
+    row = row or {}
 
-    # Category match (0-50)
+    # Category match (0-40)
     if target_categories and channel_categories:
         target_set = set(c.lower() for c in target_categories)
         channel_set = set(c.lower() for c in channel_categories)
         overlap = target_set & channel_set
         if overlap:
-            cat_score = min(50, len(overlap) * 25)
+            cat_score = min(40, len(overlap) * 20)
             score += cat_score
             reasons.append(f"category:{','.join(overlap)}")
 
-    # Demographic match (0-30)
+    # Demographic match (0-20)
     demo_score = 0
     if target_demographics:
         t_age = target_demographics.get("age_range", "")
@@ -187,34 +235,90 @@ def compute_match_score(channel_categories, channel_authority, channel_demos,
 
         if t_gender and c_gender:
             if t_gender.lower() == c_gender.lower():
-                demo_score += 15
+                demo_score += 10
                 reasons.append(f"gender:{c_gender}")
             elif t_gender.lower() == "all":
-                demo_score += 10
+                demo_score += 5
         if t_age and c_age:
-            # Simple overlap check
             if t_age in c_age or c_age in t_age:
-                demo_score += 15
+                demo_score += 10
                 reasons.append(f"age:{c_age}")
 
+        # Interest keyword overlap from profile
+        interests = target_demographics.get("interests") or []
+        blob = " ".join([
+            row.get("description_full") or row.get("description") or "",
+            row.get("recent_titles") or "",
+            row.get("top_video_title") or "",
+        ]).lower()
+        interest_hits = sum(1 for i in interests if i and i.lower() in blob)
+        if interest_hits:
+            demo_score = min(20, demo_score + min(10, interest_hits * 3))
+            reasons.append(f"interests:{interest_hits}")
+
     score += demo_score
-    if demo_score > 10:
+    if demo_score > 8:
         match_type = "demographic"
 
-    # Authority (0-20)
-    if channel_authority:
-        auth_score = min(20, len(channel_authority) * 10)
+    # Authority (0-15) — only when preferred
+    if target_authority_preferred and channel_authority:
+        auth_score = min(15, len(channel_authority) * 8)
         score += auth_score
         reasons.append(f"authority:{','.join(channel_authority[:3])}")
-        if auth_score >= 10:
+        if auth_score >= 8:
             match_type = "authority" if match_type == "none" else "demographic+authority"
 
-    # If no category match but has authority, still viable
-    if score == 0 and channel_authority:
+    # Extractor-signal enrichment (0-25)
+    enrichment = 0
+    subs = _num(row.get("subs_num"))
+    if 5_000 <= subs <= 300_000:
+        enrichment += 5
+        reasons.append(f"size:{subs}")
+    elif 1_000 <= subs < 5_000:
+        enrichment += 2
+
+    med = _num(row.get("median_views"))
+    top = _num(row.get("top_video_views"))
+    ge5 = _num(row.get("videos_ge_5k"))
+    if ge5 >= 1 or top >= 5000 or med >= 2000:
+        enrichment += 5
+        reasons.append("views")
+
+    email = (row.get("email") or "").strip()
+    if email and email != ";":
+        enrichment += 5
+        reasons.append("email")
+    elif (row.get("business_contact_hint") or "") == "yes":
+        enrichment += 2
+        reasons.append("biz_contact")
+
+    up = _num(row.get("uploads_last_90d")) if row.get("uploads_last_90d") not in (None, "") else 0
+    if up >= 3:
+        enrichment += 3
+        reasons.append("cadence")
+    elif up >= 1:
+        enrichment += 1
+
+    if (row.get("affiliate_signals") or "") == "yes" or row.get("affiliate_hosts"):
+        enrichment += 3
+        reasons.append("affiliate")
+
+    comps = (row.get("competitors_mentioned") or "").strip()
+    if comps:
+        enrichment -= 5  # already tied to a competitor marketplace
+        reasons.append(f"competitor:{comps.split(';')[0].strip()}")
+
+    if (row.get("brand_channel") or "") == "yes":
+        enrichment -= 8
+        reasons.append("brand_channel")
+
+    score += enrichment
+
+    if score == 0 and channel_authority and target_authority_preferred:
         score = 15
         match_type = "authority"
 
-    return min(100, score), match_type, reasons
+    return min(100, max(0, score)), match_type, reasons
 
 
 def score_csv(input_csv, profile_json, output_csv):
@@ -226,58 +330,60 @@ def score_csv(input_csv, profile_json, output_csv):
     target_demographics = profile.get("target_demographics", {})
     target_authority = profile.get("authority_preferred", False)
 
-    rows = []
-    with open(input_csv, newline="") as f:
-        reader = csv.reader(f)
-        header = next(reader)
-        for row in reader:
-            rows.append(row)
+    with open(input_csv, newline="", errors="replace") as f:
+        reader = csv.DictReader(f)
+        fieldnames = list(reader.fieldnames or [])
+        rows = list(reader)
 
-    # New columns: category, match_score, match_type, match_reasons
-    new_header = header + ["content_category", "match_score", "match_type", "match_reasons"]
+    extra_cols = ["content_category", "match_score", "match_type", "match_reasons"]
+    out_fields = fieldnames + [c for c in extra_cols if c not in fieldnames]
 
     scored_rows = []
     for row in rows:
-        name = row[0] if len(row) > 0 else ""
-        handle = row[1] if len(row) > 1 else ""
-        description = row[10] if len(row) > 10 else ""
+        name = row.get("channel_name") or ""
+        handle = row.get("handle") or ""
+        description = row.get("description_full") or row.get("description") or ""
+        titles = row.get("recent_titles") or row.get("top_video_title") or ""
 
-        categories = categorize_channel(name, handle, description)
+        categories = categorize_channel(name, handle, description, titles)
         authority = detect_authority(name, description)
         demographics = detect_demographics(name, description)
 
         score, match_type, reasons = compute_match_score(
             categories, authority, demographics,
-            target_categories, target_demographics, target_authority
+            target_categories, target_demographics, target_authority,
+            row=row,
         )
 
-        row_extended = row + [
-            "; ".join(categories) if categories else "uncategorized",
-            str(score),
-            match_type,
-            "; ".join(reasons) if reasons else "",
-        ]
-        scored_rows.append((score, row_extended))
+        out = dict(row)
+        out["content_category"] = "; ".join(categories) if categories else "uncategorized"
+        out["match_score"] = str(score)
+        out["match_type"] = match_type
+        out["match_reasons"] = "; ".join(reasons) if reasons else ""
+        scored_rows.append((score, out))
 
-    # Sort by score descending
     scored_rows.sort(key=lambda x: -x[0])
 
     with open(output_csv, "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(new_header)
+        writer = csv.DictWriter(f, fieldnames=out_fields, extrasaction="ignore")
+        writer.writeheader()
         for score, row in scored_rows:
             writer.writerow(row)
 
-    # Stats
     total = len(scored_rows)
-    with_email = sum(1 for _, r in scored_rows if len(r) > 9 and r[9].strip() and r[9].strip() != ";")
+
+    def has_email(r):
+        e = (r.get("email") or "").strip()
+        return bool(e and e != ";")
+
+    with_email = sum(1 for _, r in scored_rows if has_email(r))
     high_match = sum(1 for s, _ in scored_rows if s >= 50)
     mid_match = sum(1 for s, _ in scored_rows if 25 <= s < 50)
     low_match = sum(1 for s, _ in scored_rows if 0 < s < 25)
     no_match = sum(1 for s, _ in scored_rows if s == 0)
 
-    demo_count = sum(1 for _, r in scored_rows if "demographic" in r[-2])
-    auth_count = sum(1 for _, r in scored_rows if "authority" in r[-2])
+    demo_count = sum(1 for _, r in scored_rows if "demographic" in (r.get("match_type") or ""))
+    auth_count = sum(1 for _, r in scored_rows if "authority" in (r.get("match_type") or ""))
 
     print(f"\n=== Audience Match Results ===")
     print(f"  Total channels: {total}")
@@ -290,15 +396,14 @@ def score_csv(input_csv, profile_json, output_csv):
     print(f"  Authority matches: {auth_count}")
     print(f"\n  Output: {output_csv}")
 
-    # Show top 10
     print(f"\n  Top 10 matches:")
     for i, (score, row) in enumerate(scored_rows[:10], 1):
-        name = row[0]
-        handle = row[1]
-        email = "📧" if (len(row) > 9 and row[9].strip() and row[9].strip() != ";") else "  "
-        cat = row[-4] if len(row) >= 4 else ""
-        mtype = row[-2] if len(row) >= 2 else ""
-        print(f"  {i:>3}. [{score:>3}] {email} {name[:30]:<30} @{handle:<20} {mtype:<15} {cat[:40]}")
+        name = (row.get("channel_name") or "")[:30]
+        handle = (row.get("handle") or "")[:20]
+        email = "📧" if has_email(row) else "  "
+        cat = (row.get("content_category") or "")[:40]
+        mtype = (row.get("match_type") or "")[:15]
+        print(f"  {i:>3}. [{score:>3}] {email} {name:<30} @{handle:<20} {mtype:<15} {cat}")
 
 
 if __name__ == "__main__":
