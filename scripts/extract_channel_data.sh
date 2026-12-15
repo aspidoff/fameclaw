@@ -9,7 +9,7 @@ set -euo pipefail
 
 UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 EMAIL_RE='[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'
-JUNK_EMAILS='example\.\|email\.com\|sentry\.\|domain\.\|wixpress\.\|placeholder\|noreply\|no-reply\|@google\.\|@youtube\.\|@gstatic\.'
+JUNK_EMAILS='@skool\.com\|@linktr\.ee\|@selar\.com\|@geni\.us\|@gumroad\.com\|@anthropic\.com\|@openai\.com\|@shopify\.com\|@substack\.com\|@beacons\.ai\|@stan\.store\|@kajabi\.com\|@teachable\.com\|@wix\.com\|@squarespace\.com\|@godaddy\.com\|@contentrewards\.com\|example\.\|email\.com\|sentry\.\|domain\.\|wixpress\.\|placeholder\|noreply\|no-reply\|@google\.\|@youtube\.\|@gstatic\.'
 
 CHANNEL_URL="${1:-}"
 OUTPUT="${2:-channel_data.csv}"
@@ -35,7 +35,7 @@ curl -sL "${CHANNEL_URL}/videos" -H "User-Agent: $UA" > "$TMPDIR_WORK/videos.htm
 # Extract stats with Python (reads from temp files)
 echo "[2/3] Extracting stats..."
 python3 - "$TMPDIR_WORK/main.html" "$TMPDIR_WORK/videos.html" "$CHANNEL_URL" "$TMPDIR_WORK/stats.txt" << 'PYEOF'
-import sys, re, urllib.parse
+import sys, re, json, urllib.parse
 
 main_file, videos_file, channel_url, out_file = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
@@ -44,98 +44,151 @@ with open(main_file, 'r', errors='replace') as f:
 with open(videos_file, 'r', errors='replace') as f:
     vids = f.read()
 
+def unesc(s):
+    try:
+        return json.loads('"' + s + '"')
+    except Exception:
+        return s.replace('\\n', ' ').replace('\\u0026', '&')
+
+def human(n):
+    if n >= 1_000_000: return ('%.2f' % (n / 1e6)).rstrip('0').rstrip('.') + 'M'
+    if n >= 1_000: return ('%.1f' % (n / 1e3)).rstrip('0').rstrip('.') + 'K'
+    return str(n)
+
+MULT = {'thousand': 1e3, 'million': 1e6, 'billion': 1e9, 'K': 1e3, 'M': 1e6, 'B': 1e9}
+def to_num(num, unit):
+    try:
+        return int(float(num.replace(',', '')) * MULT.get((unit or '').strip(), 1))
+    except Exception:
+        return 0
+
 r = {}
 
-# Name
-m = re.search(r'"channelMetadataRenderer":\{"title":"([^"]+)"', yt)
-if not m:
-    m = re.search(r'"pageTitle":"([^"]+)"', yt)
-if not m:
-    m = re.search(r'"ownerChannelName":"([^"]+)"', yt)
-r['name'] = m.group(1) if m else 'unknown'
+# Name (strip trailing whitespace; YouTube pads some names)
+m = re.search(r'"channelMetadataRenderer":\{"title":"([^"]+)"', yt) or re.search(r'"pageTitle":"([^"]+)"', yt) or re.search(r'"ownerChannelName":"([^"]+)"', yt)
+r['name'] = unesc(m.group(1)).strip() if m else 'unknown'
 
 # Handle
-m = re.search(r'@([a-zA-Z0-9_-]+)', channel_url)
+m = re.search(r'@([a-zA-Z0-9_.-]+)', channel_url)
 r['handle'] = '@' + m.group(1) if m else ''
 
-# Subscribers
-for p in [r'"subscriberCountText":"([^"]+)"', r'"content":"([\d.]+[KMB]? subscribers)"']:
-    m = re.search(p, yt)
-    if m:
-        r['subscribers'] = m.group(1).replace(' subscribers', '').strip()
-        break
+# Subscribers + total videos: new header exposes "20.5 thousand subscribers, 256 videos"
+subs_num = 0
+m = None
+for mm_ in re.finditer(r'"accessibilityLabel":"([\d.,]+) ?(thousand|million|billion)? subscribers?(?:, ([\d.,]+[KMB]?) videos?)?"', yt):
+    if m is None or (mm_.group(3) and not m.group(3)):
+        m = mm_
+if m:
+    subs_num = to_num(m.group(1), m.group(2))
+    r['subscribers'] = human(subs_num)
+    r['total_videos'] = m.group(3) or ''
 else:
     r['subscribers'] = ''
-
-# Total videos
-for p in [r'"([\d,.]+[KMB]?) videos"', r'([\d,.]+[KMB]?) videos']:
-    m = re.search(p, yt)
-    if m:
-        r['total_videos'] = m.group(1).strip()
-        break
-else:
+    for p in [r'"subscriberCountText":"([^"]+)"', r'"subscriberCountText":\{"simpleText":"([^"]+)"', r'"content":"([\d.]+[KMB]? subscribers)"']:
+        m = re.search(p, yt)
+        if m:
+            s = m.group(1).replace(' subscribers', '').strip()
+            mm = re.match(r'([\d.,]+)([KMB])?', s)
+            if mm:
+                subs_num = to_num(mm.group(1), mm.group(2))
+                r['subscribers'] = human(subs_num)
+            break
     r['total_videos'] = ''
+    for p in [r'"([\d,.]+[KMB]?) videos"', r'([\d,.]+[KMB]?) videos']:
+        m = re.search(p, yt)
+        if m:
+            r['total_videos'] = m.group(1).strip(); break
+if not r.get('total_videos'):
+    for p_ in [r'"([\d.,]+[KMB]?) videos"', r'"content":"([\d.,]+[KMB]?) videos"', r'([\d,.]+[KMB]?) videos']:
+        m_ = re.search(p_, yt)
+        if m_:
+            r['total_videos'] = m_.group(1).strip(); break
+r['subs_num'] = str(subs_num)
 
-# View counts from both pages
-both = yt + vids
-views = []
+# Videos: parse each lockupViewModel on the /videos page (new YouTube layout);
+# fall back to the legacy viewCountText patterns.
+videos = []
+for blk in vids.split('"lockupViewModel":{')[1:]:
+    mid = re.search(r'"contentId":"([\w-]{11})"', blk)
+    mv = re.search(r'"accessibilityLabel":"([\d.,]+) ?(thousand|million|billion)? views?"', blk)
+    mt = re.search(r'"title":\{"content":"((?:[^"\\]|\\.)*)"', blk) or re.search(r'"lockupMetadataViewModel":\{"title":\{"content":"((?:[^"\\]|\\.)*)"', blk)
+    ma = re.search(r'"content":"([^"]*(?:ago|Streamed[^"]*))"', blk)
+    if mid and mv:
+        videos.append({'id': mid.group(1), 'views': to_num(mv.group(1), mv.group(2)),
+                       'title': unesc(mt.group(1)) if mt else '', 'age': ma.group(1) if ma else ''})
+if not videos:
+    both = yt + vids
+    for m in re.finditer(r'"viewCountText":\{"simpleText":"([\d,]+) views?"', both):
+        videos.append({'id': '', 'views': to_num(m.group(1), ''), 'title': '', 'age': ''})
+    for m in re.finditer(r'"simpleText":"([\d.]+)([KMB])? views?"', both):
+        videos.append({'id': '', 'views': to_num(m.group(1), m.group(2)), 'title': '', 'age': ''})
 
-# Full view counts
-for m in re.finditer(r'"viewCountText":\{"simpleText":"([\d,]+) views?"', both):
-    try: views.append(int(m.group(1).replace(',', '')))
-    except: pass
+def age_days(a):
+    m = re.match(r'(?:Streamed )?(\d+)\s*(mo|min|month|sec|hour|day|week|year|s|m|h|d|w|y)', a or '')
+    if not m: return None
+    n, u = int(m.group(1)), m.group(2)
+    return n * {'s':0,'sec':0,'m':0,'min':0,'h':0,'hour':0,'d':1,'day':1,'w':7,'week':7,'mo':30,'month':30,'y':365,'year':365}[u]
 
-# Short view counts (e.g., "18K views")
-for m in re.finditer(r'"simpleText":"([\d.]+)([KMB])? views?"', both):
-    try:
-        n = float(m.group(1))
-        mult = {'K': 1000, 'M': 1_000_000, 'B': 1_000_000_000}.get(m.group(2) or '', 1)
-        views.append(int(n * mult))
-    except: pass
-
-# Deduplicate (some appear twice)
-views = sorted(set(views))
-
-if views:
-    r['avg_views'] = str(int(sum(views) / len(views)))
-    r['median_views'] = str(views[len(views) // 2])
-    r['min_views'] = str(min(views))
-    r['max_views'] = str(max(views))
-    r['videos_sampled'] = str(len(views))
+if videos:
+    vs = sorted(v['views'] for v in videos)
+    r['avg_views'] = str(int(sum(vs) / len(vs)))
+    r['median_views'] = str(vs[len(vs) // 2])
+    r['min_views'] = str(vs[0]); r['max_views'] = str(vs[-1])
+    r['videos_sampled'] = str(len(vs))
+    top = max(videos, key=lambda v: v['views'])
+    r['top_video_title'] = top['title']
+    r['top_video_url'] = ('https://www.youtube.com/watch?v=' + top['id']) if top['id'] else ''
+    r['top_video_views'] = str(top['views'])
+    r['videos_ge_5k'] = str(sum(1 for v in videos if v['views'] >= 5000))
+    days = [age_days(v['age']) for v in videos if age_days(v['age']) is not None]
+    r['uploads_last_90d'] = str(sum(1 for d in days if d <= 90)) if days else ''
+    r['last_upload_age'] = videos[0]['age']
+    r['top_video_ids'] = ','.join(v['id'] for v in sorted(videos, key=lambda v: -v['views'])[:3] if v['id'])
+    r['latest_video_ids'] = ','.join(v['id'] for v in videos[:2] if v['id'])
 else:
-    r['avg_views'] = r['median_views'] = r['min_views'] = r['max_views'] = ''
+    for k in ['avg_views','median_views','min_views','max_views','top_video_title','top_video_url','top_video_views','videos_ge_5k','uploads_last_90d','last_upload_age','top_video_ids','latest_video_ids']:
+        r[k] = ''
     r['videos_sampled'] = '0'
 
-# Description
-m = re.search(r'channelMetadataRenderer.*?"description":"([^"]*)"', yt)
-r['description'] = m.group(1).replace('\\n', ' ').strip()[:200] if m else ''
+# Description (full text kept separately for email/sponsor scans)
+m = re.search(r'channelMetadataRenderer.*?"description":"((?:[^"\\]|\\.)*)"', yt)
+full_desc = re.sub(r'\s+', ' ', unesc(m.group(1))).strip() if m else ''
+r['description'] = full_desc[:200]
+r['description_full'] = full_desc[:2000]
 
-# External links
-urls = set()
-for m in re.finditer(r'youtube\.com/redirect\?[^"]+', yt):
-    qm = re.search(r'[?&]q=([^&"]+)', m.group(0))
+# External links: header links use ...redirect?...\u0026q=<url> (JSON-escaped ampersand), plus JSON-LD sameAs
+urls = []
+for m in re.finditer(r'youtube\.com/redirect\?([^"]+)', yt):
+    qs = m.group(1).replace('\\u0026', '&')
+    qm = re.search(r'(?:^|&)q=([^&"]+)', qs)
     if qm:
-        urls.add(urllib.parse.unquote(qm.group(1)))
-r['external_links'] = ' | '.join(sorted(urls))
+        urls.append(urllib.parse.unquote(qm.group(1)))
+for m in re.finditer(r'"sameAs":\[([^\]]*)\]', yt):
+    urls += re.findall(r'"(https?://[^"]+)"', m.group(1))
+seen = []
+for u in urls:
+    if u not in seen: seen.append(u)
+r['external_links'] = ' | '.join(seen)
 
-# Social handles — scan full HTML for platform URLs
+# Social handles: only from the channel's own links/description, not the whole page (which includes recommendations/footers)
+scope = r['external_links'] + ' ' + full_desc
 platforms = {
-    "x": r"(?:twitter\.com|x\.com)/(@?[a-zA-Z0-9_]+)",
+    "x": r"(?<![\w.-])(?:twitter\.com|x\.com)/(@?[a-zA-Z0-9_]+)",
     "tiktok": r"tiktok\.com/@?([a-zA-Z0-9_.]+)",
     "instagram": r"instagram\.com/([a-zA-Z0-9_.]+)",
 }
-junk_handles = {"share", "intent", "web", "home", "search", "explore", "p", "reel", "about", "privacy", "terms", "login", "signup", "help", "settings", "i", "hashtag"}
-
+junk_handles = {"share", "intent", "web", "home", "search", "explore", "p", "reel", "about", "privacy", "terms", "login", "signup", "help", "settings", "i", "hashtag", "youtube"}
 for platform, pattern in platforms.items():
-    matches = set(re.findall(pattern, yt, re.I))
-    matches = {m.lstrip("@") for m in matches if len(m) > 1 and m.lower() not in junk_handles}
-    r[f"{platform}_handle"] = sorted(matches)[0] if matches else ""
+    ms = [x.lstrip("@") for x in re.findall(pattern, scope, re.I)]
+    ms = [x for x in ms if len(x) > 1 and x.lower() not in junk_handles]
+    r[f"{platform}_handle"] = ms[0] if ms else ""
 
 r['channel_url'] = channel_url
 
 with open(out_file, 'w') as f:
     for k, v in r.items():
         f.write(f'{k}={v}\n')
+
 PYEOF
 
 # Read stats
@@ -155,6 +208,16 @@ EXT_LINKS=$(get_stat external_links)
 X_HANDLE=$(get_stat x_handle)
 TIKTOK_HANDLE=$(get_stat tiktok_handle)
 IG_HANDLE=$(get_stat instagram_handle)
+SUBS_NUM=$(get_stat subs_num)
+TOP_TITLE=$(get_stat top_video_title)
+TOP_URL=$(get_stat top_video_url)
+TOP_VIEWS=$(get_stat top_video_views)
+GE5K=$(get_stat videos_ge_5k)
+UP90=$(get_stat uploads_last_90d)
+LAST_AGE=$(get_stat last_upload_age)
+DESC_FULL=$(get_stat description_full)
+TOP_IDS=$(get_stat top_video_ids)
+LATEST_IDS=$(get_stat latest_video_ids)
 
 echo "  Name:        $NAME"
 echo "  Handle:      $HANDLE_VAL"
@@ -167,18 +230,24 @@ echo "  Range:       ${MIN_VIEWS:-n/a} - ${MAX_VIEWS:-n/a}"
 # --- Find emails ---
 echo ""
 echo "[3/3] Finding emails..."
-YT_EMAILS=$(grep -oiE "$EMAIL_RE" "$TMPDIR_WORK/main.html" 2>/dev/null | sort -u | grep -v "$JUNK_EMAILS" || true)
+IMG_JUNK='\.png\|\.jpe\?g\|\.webp\|\.gif\|\.svg\|@2x\|@3x'
+# Emails in the channel's own description (YouTube's About "business email" button is behind a captcha and is not reachable by curl)
+YT_EMAILS=$(printf '%s\n' "$DESC_FULL" | grep -oiE "$EMAIL_RE" | sort -fu | grep -vi "$JUNK_EMAILS" | grep -vi "$IMG_JUNK" || true)
 
+# Candidate websites: domains the channel itself links to (header links / sameAs / description), then handle-based guesses as a fallback
+SKIP_DOMAINS='skool\.com\|linktr\.ee\|gumroad\.com\|selar\.com\|geni\.us\|netlify\.app\|notion\.site\|beacons\.ai\|stan\.store\|bio\.link\|tinyurl\.com\|ow\.ly\|youtube\.com\|youtu\.be\|instagram\.com\|tiktok\.com\|twitter\.com\|^x\.com\|facebook\.com\|discord\.\|t\.me\|bit\.ly\|amzn\.\|amazon\.\|patreon\.com\|spotify\.com\|apple\.com\|google\.com\|twitch\.tv\|linkedin\.com\|reddit\.com\|whatsapp\.\|wa\.me\|snapchat\.com'
+LINK_DOMAINS=$( { printf '%s\n' "$EXT_LINKS" | tr '|' '\n'; printf '%s\n' "$DESC_FULL" | grep -oE 'https?://[^ )"]+'; } | sed -E 's#^ *https?://##; s#/.*$##; s#^www\.##' | grep -v '^$' | grep -vi "$SKIP_DOMAINS" | sort -u | head -6 || true)
 HANDLE_CLEAN=$(echo "$HANDLE_VAL" | sed 's/@//')
 BASE_HANDLE=$(echo "$HANDLE_CLEAN" | sed -E 's/(live|official|hq|tv|channel|yt|tube)$//i' | tr '[:upper:]' '[:lower:]')
+GUESS_DOMAINS=""
+if [ -z "$LINK_DOMAINS" ]; then GUESS_DOMAINS=$(printf '%s\n%s\n' "${BASE_HANDLE}.com" "${HANDLE_CLEAN}.com" | sort -u); fi
 VANITY_EMAILS=""
-for d in "${BASE_HANDLE}.com" "${HANDLE_CLEAN}.com"; do
+for d in $LINK_DOMAINS $GUESS_DOMAINS; do
   CODE=$(curl -sL -o /dev/null -w "%{http_code}" "https://$d" --max-time 5 -H "User-Agent: $UA" 2>/dev/null || echo "000")
-  if [ "$CODE" -ge 200 ] 2>/dev/null && [ "$CODE" -lt 500 ] 2>/dev/null; then
-    # Scan root + common contact pages
+  if [ "$CODE" -ge 200 ] 2>/dev/null && [ "$CODE" -lt 400 ] 2>/dev/null; then
     FOUND=""
-    for path in "/" "/contact" "/about" "/contact-us"; do
-      PAGE_EMAILS=$(curl -sL "https://${d}${path}" --max-time 8 -H "User-Agent: $UA" 2>/dev/null | grep -oiE "$EMAIL_RE" | sort -u | grep -v "$JUNK_EMAILS" || true)
+    for path in "/" "/contact" "/about" "/contact-us" "/business" "/partnerships" "/sponsor"; do
+      PAGE_EMAILS=$(curl -sL "https://${d}${path}" --max-time 8 -H "User-Agent: $UA" 2>/dev/null | sed -E "s/\\\\?u003[ce]//g; s/%40/@/g; s/&#64;/@/g" | grep -oiE "$EMAIL_RE" | sort -u | grep -vi "$JUNK_EMAILS" | grep -vi "$IMG_JUNK" || true)
       [ -n "$PAGE_EMAILS" ] && FOUND=$(printf "%s\n%s" "$FOUND" "$PAGE_EMAILS")
     done
     FOUND=$(echo "$FOUND" | sort -fu | grep -v '^$' || true)
@@ -190,18 +259,52 @@ for d in "${BASE_HANDLE}.com" "${HANDLE_CLEAN}.com"; do
   fi
 done
 
-ALL_EMAILS=$(printf "%s\n%s" "$YT_EMAILS" "$VANITY_EMAILS" | sort -fu | grep -v '^$' || true)
-EMAIL_STR=$(echo "$ALL_EMAILS" | tr '\n' '; ' | sed 's/; $//')
+# Drop role/platform/placeholder local-parts (help@, support@, press@, etc.)
+ROLE_LOCAL='^(help|support|press|legal|noreply|no-reply|privacy|abuse|billing|admin|webmaster|care|service|customerservice)@'
+PLACEHOLDER_EMAIL='@(x|yourcompany|yourbusiness|yourdomain|domain|email|mysite|company)\.|info@your|\.png$|\.jpe?g$|\.svg$'
+ALL_EMAILS=$(printf "%s\n%s\n" "$YT_EMAILS" "$VANITY_EMAILS" | tr 'A-Z' 'a-z' | grep -v '^$' | grep -Ev "$ROLE_LOCAL" | grep -Evi "$PLACEHOLDER_EMAIL" | sort -u || true)
+EMAIL_STR=$(printf '%s\n' "$ALL_EMAILS" | grep -v '^$' | paste -sd';' - | sed 's/;/; /g' || true)
+# Empty input to paste can leave a blank; never emit a bare ";"
+[ -z "$ALL_EMAILS" ] && EMAIL_STR=""
+
+# --- Sponsor / affiliate / competitor signals ---
+# Scans the channel description and (when FAMECLAW_DEEP=1) the descriptions of the top-3 + 2 latest videos.
+SIGNALS=$(python3 - "$TMPDIR_WORK" "$DESC_FULL" "$EXT_LINKS" "$TOP_IDS" "$LATEST_IDS" "${FAMECLAW_DEEP:-0}" << 'PYEOF2'
+import sys, re, json, subprocess, urllib.parse
+tmp, desc, ext, top_ids, latest_ids, deep = sys.argv[1:7]
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+text = desc + " " + ext
+if deep == "1":
+    for vid in [v for v in (top_ids + "," + latest_ids).split(",") if v][:5]:
+        try:
+            html = subprocess.run(["curl", "-sL", "--max-time", "15", "https://www.youtube.com/watch?v=" + vid, "-H", "User-Agent: " + UA], capture_output=True, text=True, errors="replace").stdout
+            m = re.search(r'"shortDescription":"((?:[^"\\]|\\.)*)"', html)
+            if m:
+                try: text += " " + json.loads('"' + m.group(1) + '"')
+                except Exception: text += " " + m.group(1)
+        except Exception:
+            pass
+low = text.lower()
+COMP = {"fameswap": r"fame ?swap", "flippa": r"flippa", "accs-market": r"accs[- ]?market", "swapd": r"swapd", "empire flippers": r"empire ?flippers", "toofame": r"toofame", "z2u": r"z2u\.com|\bz2u\b", "social tradia": r"social ?tradia", "epicnpc": r"epicnpc"}
+comp = [k for k, p in COMP.items() if re.search(p, low)]
+aff = bool(re.search(r"affiliate|sponsor|paid promotion|promo code|use code|discount code|coupon|referral|partner link|commission", low))
+aff_domains = sorted(set(re.findall(r"(?:https?://)?([a-z0-9-]+\.[a-z]{2,})/(?:recommends?|go|link|ref|refer|aff|deal|partner|discount|promo)/", low)))
+bizcontact = bool(re.search(r"business inquir|collab|partnership|sponsorship|brand deal|work with me|for inquiries|booking", low))
+print(json.dumps({"competitors": "; ".join(comp), "affiliate_signals": "yes" if aff else "", "affiliate_hosts": "; ".join(aff_domains), "business_contact_hint": "yes" if bizcontact else ""}))
+PYEOF2
+)
+sig() { printf '%s' "$SIGNALS" | python3 -c "import sys,json; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null || true; }
+COMPETITORS=$(sig competitors); AFF_SIG=$(sig affiliate_signals); AFF_HOSTS=$(sig affiliate_hosts); BIZ_HINT=$(sig business_contact_hint)
 
 # --- Write CSV ---
 echo ""
 if [ ! -s "$OUTPUT" ]; then
-  echo "channel_name,handle,subscribers,total_videos,avg_views,median_views,min_views,max_views,videos_sampled,email,description,external_links,x_handle,tiktok_handle,instagram_handle,channel_url" > "$OUTPUT"
+  echo "channel_name,handle,subscribers,total_videos,avg_views,median_views,min_views,max_views,videos_sampled,email,description,external_links,x_handle,tiktok_handle,instagram_handle,channel_url,subs_num,top_video_title,top_video_url,top_video_views,videos_ge_5k,uploads_last_90d,last_upload_age,competitors_mentioned,affiliate_signals,affiliate_hosts,business_contact_hint,description_full" > "$OUTPUT"
 fi
 
-csv_escape() { printf '"%s"' "$(echo "$1" | sed 's/"/""/g')"; }
+csv_escape() { printf '"%s"' "$(printf '%s' "$1" | tr '\r\n' '  ' | sed 's/"/""/g')"; }
 
-ROW="$(csv_escape "$NAME"),$(csv_escape "$HANDLE_VAL"),$(csv_escape "$SUBS"),$(csv_escape "$TOTAL_VIDS"),$(csv_escape "$AVG_VIEWS"),$(csv_escape "$MEDIAN_VIEWS"),$(csv_escape "$MIN_VIEWS"),$(csv_escape "$MAX_VIEWS"),$(csv_escape "$SAMPLED"),$(csv_escape "$EMAIL_STR"),$(csv_escape "$DESC"),$(csv_escape "$EXT_LINKS"),$(csv_escape "$X_HANDLE"),$(csv_escape "$TIKTOK_HANDLE"),$(csv_escape "$IG_HANDLE"),$(csv_escape "$CHANNEL_URL")"
+ROW="$(csv_escape "$NAME"),$(csv_escape "$HANDLE_VAL"),$(csv_escape "$SUBS"),$(csv_escape "$TOTAL_VIDS"),$(csv_escape "$AVG_VIEWS"),$(csv_escape "$MEDIAN_VIEWS"),$(csv_escape "$MIN_VIEWS"),$(csv_escape "$MAX_VIEWS"),$(csv_escape "$SAMPLED"),$(csv_escape "$EMAIL_STR"),$(csv_escape "$DESC"),$(csv_escape "$EXT_LINKS"),$(csv_escape "$X_HANDLE"),$(csv_escape "$TIKTOK_HANDLE"),$(csv_escape "$IG_HANDLE"),$(csv_escape "$CHANNEL_URL"),$(csv_escape "$SUBS_NUM"),$(csv_escape "$TOP_TITLE"),$(csv_escape "$TOP_URL"),$(csv_escape "$TOP_VIEWS"),$(csv_escape "$GE5K"),$(csv_escape "$UP90"),$(csv_escape "$LAST_AGE"),$(csv_escape "$COMPETITORS"),$(csv_escape "$AFF_SIG"),$(csv_escape "$AFF_HOSTS"),$(csv_escape "$BIZ_HINT"),$(csv_escape "$DESC_FULL")"
 echo "$ROW" >> "$OUTPUT"
 
 echo "✅ Saved to $OUTPUT"

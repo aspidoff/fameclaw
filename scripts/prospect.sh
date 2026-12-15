@@ -21,6 +21,7 @@ OUTPUT_CSV="fameclaw_channels.csv"
 MAX_SUBS=0  # 0 = no limit
 BATCH_SIZE=200
 QUERIES=()
+SEED_HANDLES=()
 WORK_DIR=""
 CRON_NAME=""
 
@@ -47,6 +48,8 @@ print(f'CRON_NAME={shlex.quote(c.get(\"cron_name\", \"\"))}')
         QUERIES+=("$1"); shift
       done ;;
     --target) TARGET_EMAILS="$2"; shift 2 ;;
+    --seed-handles) shift
+      while [[ $# -gt 0 && ! "$1" =~ ^-- ]]; do SEED_HANDLES+=("${1#@}"); shift; done ;;
     --output) OUTPUT_CSV="$2"; shift 2 ;;
     --max-subs) MAX_SUBS="$2"; shift 2 ;;
     --batch-size) BATCH_SIZE="$2"; shift 2 ;;
@@ -75,6 +78,7 @@ STATE_FILE="$WORK_DIR/fameclaw_state.json"
 LOG_FILE="$WORK_DIR/logs/run_$(date +%Y%m%d_%H%M%S).log"
 
 touch "$QUEUE_FILE" "$DONE_FILE" "$USED_QUERIES_FILE"
+for sh in "${SEED_HANDLES[@]:-}"; do if [ -n "$sh" ] && ! grep -qixF "$sh" "$QUEUE_FILE" && ! grep -qixF "$sh" "$DONE_FILE"; then echo "$sh" >> "$QUEUE_FILE"; fi; done
 
 exec > >(tee -a "$LOG_FILE") 2>&1
 echo "=== FameClaw Prospector Run: $(date) ==="
@@ -128,7 +132,7 @@ for m in set(re.findall(r'\"canonicalBaseUrl\":\"/@([^\"]+)\"', html)):
 
     while IFS= read -r handle; do
       [ -z "$handle" ] && continue
-      if ! grep -qiF "$handle" "$DONE_FILE" 2>/dev/null && ! grep -qiF "$handle" "$QUEUE_FILE" 2>/dev/null; then
+      if ! grep -qixF "$handle" "$DONE_FILE" 2>/dev/null && ! grep -qixF "$handle" "$QUEUE_FILE" 2>/dev/null; then
         echo "$handle" >> "$QUEUE_FILE"
         SEEDS_FOUND=$((SEEDS_FOUND + 1))
       fi
@@ -166,7 +170,7 @@ print(c)" 2>/dev/null || echo "0")
 
   tail -n +2 "$QUEUE_FILE" > "$QUEUE_FILE.tmp" && mv "$QUEUE_FILE.tmp" "$QUEUE_FILE"
 
-  if grep -qiF "$HANDLE" "$DONE_FILE" 2>/dev/null; then continue; fi
+  if grep -qixF "$HANDLE" "$DONE_FILE" 2>/dev/null; then continue; fi
 
   echo ""
   echo "[$((PROCESSED + 1))] @${HANDLE}"
@@ -178,6 +182,10 @@ print(c)" 2>/dev/null || echo "0")
     SUBS_NUM=$(python3 - "$TMPF" << 'PYEOF'
 import re, sys
 with open(sys.argv[1],'r',errors='replace') as f: html=f.read()
+m=re.search(r'"accessibilityLabel":"([\d.,]+) ?(thousand|million|billion)? subscribers?', html)
+if m:
+    mult={'thousand':1e3,'million':1e6,'billion':1e9}.get(m.group(2) or '',1)
+    print(int(float(m.group(1).replace(',',''))*mult)); sys.exit(0)
 patterns = [
     r'"subscriberCountText":\{"simpleText":"([^"]+)"',
     r'"subscriberCountText":"([^"]+)"',
@@ -230,7 +238,7 @@ for r in csv.reader(sys.stdin):
     RNEW=0
     while IFS= read -r rh; do
       [ -z "$rh" ] && continue
-      if ! grep -qiF "$rh" "$DONE_FILE" 2>/dev/null && ! grep -qiF "$rh" "$QUEUE_FILE" 2>/dev/null; then
+      if ! grep -qixF "$rh" "$DONE_FILE" 2>/dev/null && ! grep -qixF "$rh" "$QUEUE_FILE" 2>/dev/null; then
         echo "$rh" >> "$QUEUE_FILE"
         RNEW=$((RNEW + 1))
       fi

@@ -48,46 +48,24 @@ echo "  Source handle: @${SOURCE_HANDLE}"
 # Get video IDs with view counts, pick top 3
 python3 - "$TMPDIR_WORK/videos.html" "$TMPDIR_WORK/top_videos.txt" << 'PYEOF'
 import sys, re
-
-with open(sys.argv[1], 'r', errors='replace') as f:
-    html = f.read()
-
-# Find videos with view counts
-videos = {}
-# Pattern: videoId near viewCountText
-for m in re.finditer(r'"videoId":"([^"]+)"', html):
-    vid = m.group(1)
-    if vid not in videos:
-        videos[vid] = 0
-
-# Get view counts - they appear in order matching videos
-view_texts = re.findall(r'"viewCountText":\{"simpleText":"([\d,]+) views?"', html)
-short_views = re.findall(r'"simpleText":"([\d.]+)([KMB]) views?"', html)
-
-# Map views to video IDs (they appear in order)
-vid_list = list(dict.fromkeys(re.findall(r'"videoId":"([^"]+)"', html)))
-
-all_views = []
-for vt in view_texts:
-    try: all_views.append(int(vt.replace(',', '')))
-    except: pass
-for sv, mult in short_views:
-    try:
-        m = {'K': 1000, 'M': 1_000_000, 'B': 1_000_000_000}[mult]
-        all_views.append(int(float(sv) * m))
-    except: pass
-
-# Pair them up
+html = open(sys.argv[1], 'r', errors='replace').read()
+MULT = {'thousand': 1e3, 'million': 1e6, 'billion': 1e9}
 paired = []
-for i, vid in enumerate(vid_list[:len(all_views)]):
-    paired.append((vid, all_views[i] if i < len(all_views) else 0))
-
-# Sort by views descending, take top 3
-paired.sort(key=lambda x: x[1], reverse=True)
-top3 = paired[:3]
-
+for blk in html.split('"lockupViewModel":{')[1:]:
+    mid = re.search(r'"contentId":"([\w-]{11})"', blk)
+    mv = re.search(r'"accessibilityLabel":"([\d.,]+) ?(thousand|million|billion)? views?"', blk)
+    if mid and mv:
+        paired.append((mid.group(1), int(float(mv.group(1).replace(',', '')) * MULT.get(mv.group(2) or '', 1))))
+if not paired:
+    for m in re.finditer(r'"videoId":"([\w-]{11})".{0,1500}?"viewCountText":\{"simpleText":"([\d,]+) views?"', html, re.S):
+        paired.append((m.group(1), int(m.group(2).replace(',', ''))))
+seen = set(); uniq = []
+for v, n in paired:
+    if v not in seen:
+        seen.add(v); uniq.append((v, n))
+uniq.sort(key=lambda x: x[1], reverse=True)
 with open(sys.argv[2], 'w') as f:
-    for vid, views in top3:
+    for vid, views in uniq[:3]:
         f.write(f'{vid}\t{views}\n')
         print(f'  Video {vid} ({views:,} views)')
 PYEOF
@@ -108,37 +86,15 @@ while IFS=$'\t' read -r VIDEO_ID VIEW_COUNT; do
   
   python3 - "$TMPDIR_WORK/watch_${VIDEO_ID}.html" "$SOURCE_HANDLE" >> "$RELATED_FILE" << 'PYEOF'
 import sys, re
-
-with open(sys.argv[1], 'r', errors='replace') as f:
-    html = f.read()
+html = open(sys.argv[1], 'r', errors='replace').read()
 source_handle = sys.argv[2].lower()
-
-# Extract channels from related/recommended videos
-# Look for compactVideoRenderer (sidebar recommendations)
+i = html.find('"secondaryResults"')
+region = html[i:] if i >= 0 else html
 channels = {}
-
-# Pattern 1: channel info in compact video renderers
-for m in re.finditer(
-    r'"compactVideoRenderer":\{.*?"videoId":"([^"]+)".*?"(?:longBylineText|shortBylineText)":\{"runs":\[\{"text":"([^"]+)".*?"canonicalBaseUrl":"/@([^"]+)"',
-    html
-):
-    vid, name, handle = m.group(1), m.group(2), m.group(3)
-    if handle.lower() != source_handle:
-        channels[handle] = name
-
-# Pattern 2: broader - any channel reference in recommendation sections  
-for m in re.finditer(r'"ownerText":\{"runs":\[\{"text":"([^"]+)".*?"canonicalBaseUrl":"/@([^"]+)"', html):
-    name, handle = m.group(1), m.group(2)
-    if handle.lower() != source_handle:
-        channels[handle] = name
-
-# Pattern 3: handle near a channel name (reversed order)
-for m in re.finditer(r'"text":"([^"]{2,50})","navigationEndpoint".*?"canonicalBaseUrl":"/@([^"]+)"', html):
-    name, handle = m.group(1), m.group(2)
-    if handle.lower() != source_handle and not any(c in name for c in [':']):
-        if handle not in channels:
-            channels[handle] = name
-
+for m in re.finditer(r'"canonicalBaseUrl":"/@([^"]+)"', region):
+    h = m.group(1)
+    if h.lower() != source_handle:
+        channels[h] = h
 for handle, name in channels.items():
     print(f'{handle}\t{name}')
 PYEOF
