@@ -39,10 +39,13 @@ bash scripts/extract_channel_data.sh "https://youtube.com/@handle" output.csv
 ```bash
 bash scripts/prospect.sh \
   --queries "tiktok shop tutorial" "dropshipping beginner" \
-  --target 100 \
+  --target-channels 100 \
+  --jobs 4 \
   --output channels.csv \
   --max-subs 100000
 ```
+
+`--target` still counts emails found; `--target-channels` stops after N unique channels. `--jobs N` runs extractions in parallel.
 
 ### Full pipeline with audience matching
 ```bash
@@ -61,15 +64,16 @@ python3 scripts/score_channels.py --csv channels.csv --profile audience.json --o
 
 ## Audience Matching
 
-FameClaw scores creators using three dimensions:
+FameClaw scores creators with category/demographic/authority signals, then enriches using extractor columns (subs, views, email, cadence, affiliate/competitor, brand-channel flag). Optional `checklist_score.py` applies a profile-driven partner checklist on top.
 
 | Dimension | Points | What It Checks |
 |-----------|--------|----------------|
-| **Category match** | 0-50 | Does the channel's content match your niche? |
-| **Demographic match** | 0-30 | Does the creator match your target customer? |
-| **Authority match** | 0-20 | Does the creator have professional credibility? |
+| **Category match** | 0-40 | Does the channel's content match your niche? (word-boundary keywords) |
+| **Demographic / interests** | 0-20 | Age/gender hints + interest overlap from the profile |
+| **Authority match** | 0-15 | Credibility signals (only when `authority_preferred` is true) |
+| **Extractor enrichment** | ~0-25 | Size fit, views, email, cadence, affiliate; competitor/brand penalties |
 
-**14 content categories:** Beauty & Skincare, Fitness & Health, Tech & Gadgets, Fashion & Lifestyle, Food & Cooking, E-commerce & Business, TikTok & Social Media, Finance & Investing, Gaming, Education & Tutorial, Home & DIY, Parenting & Family, Pets & Animals, Travel & Outdoor
+**20 content categories:** Beauty & Skincare, Fitness & Health, Tech & Gadgets, Fashion & Lifestyle, Food & Cooking, E-commerce & Business, TikTok & Social Media, Finance & Investing, Gaming, Education & Tutorial, Home & DIY, Parenting & Family, Pets & Animals, Travel & Outdoor, Digital Assets & Account Marketplaces, Faceless / YouTube Automation, TikTok Shop Affiliate, Creator Economy & Creator Business, AI Tools for Creators, Side Hustles / Make Money Online
 
 **Match types:**
 - `demographic` — creator looks like your buyer (age, gender, lifestyle match)
@@ -78,7 +82,7 @@ FameClaw scores creators using three dimensions:
 
 ## Gmail Outreach
 
-Send personalized emails to scraped creators using Google's official [Workspace CLI](https://github.com/googleworkspace/cli).
+Send personalized emails to scraped creators via **SMTP + IMAP** (`scripts/gmail.py` + an app password). This is not the Google Workspace CLI — the legacy `outreach.sh` wrapper still mentions `gws`, but the supported path is `outreach.py`.
 
 ### Setup (one time)
 ```bash
@@ -107,19 +111,23 @@ python3 scripts/gmail.py test --creds gmail_creds.json
 
 ### Run outreach
 ```bash
-# Send first emails (auto-fetches recent videos per creator)
-python3 scripts/outreach.py send --csv scored.csv --config outreach.json --dry-run
+# Dry-run by default (no SMTP send) — also forced when FAMECLAW_NO_SEND=1
 python3 scripts/outreach.py send --csv scored.csv --config outreach.json
+
+# Explicit confirm required for real sends
+python3 scripts/outreach.py send --csv scored.csv --config outreach.json --confirm
 
 # Check for replies → moves responders to NEGOTIATE
 python3 scripts/outreach.py check-replies --config outreach.json
 
-# Auto follow-ups (day 3 + day 8)
-python3 scripts/outreach.py followup --config outreach.json
+# Auto follow-ups (day 3 + day 8) — also needs --confirm to send
+python3 scripts/outreach.py followup --config outreach.json --confirm
 
 # Campaign dashboard
 python3 scripts/outreach.py status --config outreach.json
 ```
+
+**Safety:** `outreach.py` will not send unless `--confirm` is passed. Set `FAMECLAW_NO_SEND=1` (or `FAMECLAW_DRY_RUN=1`) to hard-block sends in agent/CI runs even if `--confirm` is present.
 
 ### Email sequence
 Three auto-generated emails per creator:
@@ -139,10 +147,12 @@ All emails stop automatically when the creator replies.
 | `extract_channel_data.sh` | Single channel → stats + email → CSV row |
 | `extract_email.sh` | Email-only extraction from a channel |
 | `find_related_channels.sh` | Discover related channels via YouTube recommendations |
-| `score_channels.py` | Score & rank channels against audience profile |
-| `outreach.py` | Multi-stage outreach pipeline (send, follow-up, reply detection) |
+| `score_channels.py` | Score & rank channels against audience profile (FSL) |
+| `checklist_score.py` | Profile-driven partner-checklist score (after match score) |
+| `fetch_titles.py` | Optional enrichment: recent_titles + per-title views |
+| `outreach.py` | Multi-stage outreach pipeline (SMTP send, follow-up, reply detection) |
 | `gmail.py` | Gmail client — SMTP send + IMAP reply tracking |
-| `outreach.sh` | Simple one-shot email sender (legacy, uses gws CLI) |
+| `outreach.sh` | Legacy one-shot sender (gws CLI; prefer `outreach.py`) |
 | `get_videos.sh` | Fetch recent video titles for personalization |
 | `negotiate.py` | Autonomous negotiation engine (classify, counter, close) |
 
@@ -152,6 +162,9 @@ All emails stop automatically when the creator replies.
 {
   "queries": ["tiktok shop affiliate tutorial", "faceless youtube channel"],
   "target_emails": 100,
+  "target_channels": 0,
+  "jobs": 4,
+  "per_query_cap": 25,
   "output": "channels.csv",
   "max_subs": 100000,
   "batch_size": 200,
@@ -179,11 +192,22 @@ All emails stop automatically when the creator replies.
 
 ## CSV Output
 
+Extractor columns (base + appended signals):
+
 ```
 channel_name, handle, subscribers, total_videos, avg_views, median_views,
 min_views, max_views, videos_sampled, email, description, external_links,
-channel_url, content_category, match_score, match_type, match_reasons
+x_handle, tiktok_handle, instagram_handle, channel_url,
+subs_num, top_video_title, top_video_url, top_video_views, videos_ge_5k,
+uploads_last_90d, last_upload_age, competitors_mentioned, affiliate_signals,
+affiliate_hosts, business_contact_hint, description_full,
+email_source, email_type, email_status, brand_channel,
+recent_titles, recent_title_views
 ```
+
+After `score_channels.py`: `content_category`, `match_score`, `match_type`, `match_reasons`.
+
+After `checklist_score.py`: `checklist_score`, `combined_score`, `cl_*` breakdown columns, `usable_email`, `competitor_flags`, `fit_notes`.
 
 ## Cron Automation
 
@@ -203,10 +227,20 @@ The script auto-removes the cron job when the email target is reached.
 
 ## How Email Discovery Works
 
-1. Scan YouTube channel page for emails in metadata/description
-2. Derive vanity domain from handle (strips "live", "official", "hq")
-3. Check vanity domain: root, `/contact`, `/about`, `/contact-us`
-4. Filter junk (image files, google/youtube domains, noreply)
+1. Scan the channel **description** for emails (YouTube's About "business email" button is captcha-gated and not reachable via curl)
+2. Prefer domains the channel itself links to (header redirects / JSON-LD `sameAs` / description URLs); fall back to a handle.com guess only if none
+3. Scan those sites: `/`, `/contact`, `/about`, `/contact-us`, `/business`, `/partnerships`, `/sponsor`
+4. Filter junk (image filenames, platform domains like skool/linktr.ee, role addresses like help@/support@/press@, placeholders)
+5. Record `email_source` / `email_type` / `email_status` (`found` / `none` / `site_blocked` when the site returns a bot challenge)
+
+## Tests
+
+```bash
+make test
+# or: python3 tests/test_parsers.py
+```
+
+Fixtures under `tests/fixtures/` are sanitized YouTube HTML snippets so parsers can be verified without live fetches.
 
 ## Requirements
 

@@ -5,12 +5,17 @@ Stages: OUTREACH → FOLLOW_UP_1 → FOLLOW_UP_2 → (replied) → NEGOTIATE
 - Fetches recent videos per creator for personalization
 - Short, punchy first email mentioning a specific video
 - Auto follow-ups with increasing urgency
-- Tracks replies via gws CLI
+- Tracks replies via SMTP/IMAP (gmail.py) — not the Workspace CLI
 - Moves replied creators to negotiate stage
 
+Safety:
+    Sends are dry-run by default. Real sends require an explicit --confirm
+    (and must not have FAMECLAW_NO_SEND=1 / FAMECLAW_DRY_RUN=1 set).
+
 Usage:
-    python3 outreach.py send --csv scored.csv --config outreach.json [--dry-run]
-    python3 outreach.py followup --config outreach.json [--dry-run]
+    python3 outreach.py send --csv scored.csv --config outreach.json
+    python3 outreach.py send --csv scored.csv --config outreach.json --confirm
+    python3 outreach.py followup --config outreach.json --confirm
     python3 outreach.py check-replies --config outreach.json
     python3 outreach.py status --config outreach.json
 """
@@ -64,8 +69,31 @@ def get_gmail(config):
     return _gmail_client
 
 
+def sending_blocked_by_env():
+    """Global kill-switch for agent / CI runs. Any of these forces dry-run."""
+    for key in ("FAMECLAW_NO_SEND", "FAMECLAW_DRY_RUN"):
+        val = os.environ.get(key, "").strip().lower()
+        if val in ("1", "true", "yes", "on"):
+            return key
+    return None
+
+
+def resolve_dry_run(args):
+    """Dry-run unless --confirm is passed. Env kill-switch always wins."""
+    blocked = sending_blocked_by_env()
+    if blocked:
+        return True, blocked
+    confirm = getattr(args, "confirm", False)
+    # Legacy --dry-run still forces dry-run even if someone also passes --confirm
+    if getattr(args, "dry_run", False):
+        return True, "dry-run flag"
+    if not confirm:
+        return True, "missing --confirm"
+    return False, None
+
+
 def send_email(to, subject, body, config, html=False, dry_run=False, reply_to_msg_id=None):
-    """Send via SMTP."""
+    """Send via SMTP (gmail.py). Honors dry_run."""
     if dry_run:
         print(f"  [DRY RUN] To: {to}")
         print(f"  Subject: {subject}")
@@ -266,6 +294,7 @@ def load_contacts_from_csv(csv_path, min_score=0):
 
 def cmd_send(args):
     """Initial outreach to new contacts."""
+    dry_run, dry_reason = resolve_dry_run(args)
     with open(args.config) as f:
         config = json.load(f)
 
@@ -278,10 +307,22 @@ def cmd_send(args):
     contacts = load_contacts_from_csv(args.csv, min_score)
     gates = SafetyGates()
 
-    # Get sending domain from gmail config for warm-up tracking
-    gmail = get_gmail(config)
-    from_email = getattr(gmail, 'from_email', None) or getattr(gmail, 'email', 'unknown@unknown')
-    send_domain = from_email.split("@")[-1] if "@" in from_email else "unknown"
+    # Only connect SMTP when actually sending
+    send_domain = "unknown"
+    if not dry_run:
+        gmail = get_gmail(config)
+        from_email = getattr(gmail, 'from_email', None) or getattr(gmail, 'email', 'unknown@unknown')
+        send_domain = from_email.split("@")[-1] if "@" in from_email else "unknown"
+    else:
+        # Best-effort domain from config path for gate display (no network)
+        creds_path = config.get("gmail_creds") or str(Path.home() / ".config" / "fameclaw" / "gmail.json")
+        try:
+            with open(creds_path) as cf:
+                c = json.load(cf)
+            fe = c.get("from_email") or c.get("email") or ""
+            send_domain = fe.split("@")[-1] if "@" in fe else "unknown"
+        except Exception:
+            pass
 
     sent = 0
     skipped = 0
@@ -289,7 +330,9 @@ def cmd_send(args):
     campaign_name = Path(args.config).stem
 
     print(f"=== FameClaw Outreach — {len(contacts)} eligible contacts ===")
-    print(f"Rate: {rate}/hr | Min score: {min_score} | Dry run: {args.dry_run}")
+    print(f"Rate: {rate}/hr | Min score: {min_score} | Dry run: {dry_run}" + (f" ({dry_reason})" if dry_reason else ""))
+    if dry_run:
+        print("  Tip: pass --confirm to send for real (blocked if FAMECLAW_NO_SEND=1).")
 
     # Show domain status
     domain_info = gates.domain_status()
@@ -328,7 +371,7 @@ def cmd_send(args):
         subject, body = generate_first_email(c, config)
 
         # Send
-        success, msg_id = send_email(addr, subject, body, config, dry_run=args.dry_run)
+        success, msg_id = send_email(addr, subject, body, config, dry_run=dry_run)
 
         if success:
             state["contacts"][addr] = {
@@ -343,14 +386,14 @@ def cmd_send(args):
                 "negotiate": False,
             }
             # Record in safety gates (cross-campaign tracking)
-            if not args.dry_run:
+            if not dry_run:
                 gates.record_send(addr, send_domain, campaign=campaign_name)
             sent += 1
-            print(f"  ✅ Sent to {addr}")
+            print(f"  ✅ {'Would send' if dry_run else 'Sent'} to {addr}")
         else:
             print(f"  ❌ Failed: {addr}")
 
-        if not args.dry_run and sent < max_send:
+        if not dry_run and sent < max_send:
             time.sleep(delay)
 
     save_campaign_state(args.config, state)
@@ -359,6 +402,7 @@ def cmd_send(args):
 
 def cmd_followup(args):
     """Send follow-ups to non-responders."""
+    dry_run, dry_reason = resolve_dry_run(args)
     with open(args.config) as f:
         config = json.load(f)
 
@@ -367,11 +411,13 @@ def cmd_followup(args):
     delay = 3600 / rate
     now = datetime.utcnow()
 
-    # First check for replies via IMAP
+    print(f"Dry run: {dry_run}" + (f" ({dry_reason})" if dry_reason else ""))
+
+    # First check for replies via IMAP (skip network on dry-run / kill-switch)
     print("Checking for replies first...")
     unreplied = {e: c for e, c in state["contacts"].items() if not c.get("replied")}
 
-    if unreplied:
+    if unreplied and not dry_run:
         try:
             client = get_gmail(config)
             # Find earliest sent date for search window
@@ -385,8 +431,9 @@ def cmd_followup(args):
                 state["contacts"][addr]["replied_at"] = now.isoformat()
                 print(f"  📬 Reply from {addr} ({state['contacts'][addr]['name']}) → NEGOTIATE")
         except Exception as e:
-            if not args.dry_run:
-                print(f"  ⚠️ Reply check failed: {e}")
+            print(f"  ⚠️ Reply check failed: {e}")
+    elif unreplied and dry_run:
+        print("  (skipping IMAP reply check in dry-run)")
 
     # Find contacts needing follow-up
     followups = []
@@ -421,7 +468,7 @@ def cmd_followup(args):
         print(f"\n[{sent+1}] {next_stage} → {addr} ({contact['name']})")
         success, msg_id = send_email(
             addr, subject, body, config,
-            dry_run=args.dry_run, reply_to_msg_id=reply_to
+            dry_run=dry_run, reply_to_msg_id=reply_to
         )
 
         if success:
@@ -429,15 +476,15 @@ def cmd_followup(args):
             contact["sent_at"] = now.isoformat()
             contact["message_id"] = msg_id
             sent += 1
-            print(f"  ✅ Follow-up sent (threaded)")
+            print(f"  ✅ Follow-up {'would send' if dry_run else 'sent'} (threaded)")
         else:
             print(f"  ❌ Failed")
 
-        if not args.dry_run:
+        if not dry_run:
             time.sleep(delay)
 
     save_campaign_state(args.config, state)
-    print(f"\n=== Done: {sent} follow-ups sent ===")
+    print(f"\n=== Done: {sent} follow-ups {'(dry-run) ' if dry_run else ''}sent ===")
 
 
 def cmd_check_replies(args):
@@ -523,11 +570,13 @@ if __name__ == "__main__":
     p_send = sub.add_parser("send", help="Send initial outreach emails")
     p_send.add_argument("--csv", required=True)
     p_send.add_argument("--config", required=True)
-    p_send.add_argument("--dry-run", action="store_true")
+    p_send.add_argument("--dry-run", action="store_true", help="Force dry-run (default without --confirm)")
+    p_send.add_argument("--confirm", action="store_true", help="Actually send emails via SMTP (required for real sends)")
 
     p_follow = sub.add_parser("followup", help="Send follow-ups to non-responders")
     p_follow.add_argument("--config", required=True)
-    p_follow.add_argument("--dry-run", action="store_true")
+    p_follow.add_argument("--dry-run", action="store_true", help="Force dry-run (default without --confirm)")
+    p_follow.add_argument("--confirm", action="store_true", help="Actually send follow-ups via SMTP")
 
     p_check = sub.add_parser("check-replies", help="Check inbox for replies")
     p_check.add_argument("--config", required=True)
