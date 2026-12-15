@@ -7,7 +7,15 @@
   },
   "files": [
     "bin/",
-    "scripts/"
+    "scripts/",
+    "nanoclaw/",
+    "examples/",
+    "tests/",
+    "Makefile",
+    "README.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "LICENSE-FSL"
   ],
   "scripts": {
     "prepublishOnly": "chmod +x scripts/*.sh"
